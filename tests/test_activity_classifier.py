@@ -1,0 +1,226 @@
+import importlib
+import sys
+import types
+from pathlib import Path
+from typing import Any, Tuple
+from unittest.mock import MagicMock
+
+import numpy as np
+import pytest
+
+
+def _make_mock_cv2() -> types.ModuleType:
+    """Create a minimal cv2 stub for environments without opencv-python."""
+    mock_cv2 = types.ModuleType("cv2")
+    mock_cv2.FONT_HERSHEY_SIMPLEX = 0  # type: ignore[attr-defined]
+
+    def resize(frame: np.ndarray, dsize: Tuple[int, int]) -> np.ndarray:
+        w, h = dsize
+        channels = frame.shape[2] if frame.ndim == 3 else 1
+        if frame.ndim == 2:
+            return np.zeros((h, w), dtype=frame.dtype)
+        return np.zeros((h, w, channels), dtype=frame.dtype)
+
+    def blob_from_images(
+        images: Any,
+        scalefactor: float = 1.0,
+        size: Tuple[int, int] = (112, 112),
+        mean: Tuple[float, float, float] = (0.0, 0.0, 0.0),
+        swapRB: bool = False,
+        crop: bool = False,
+    ) -> np.ndarray:
+        n = len(images)
+        w, h = size
+        return np.zeros((n, 3, h, w), dtype=np.float32)
+
+    mock_dnn = types.SimpleNamespace(
+        blobFromImages=MagicMock(side_effect=blob_from_images),
+        readNet=MagicMock(),
+    )
+    mock_cv2.resize = MagicMock(side_effect=resize)  # type: ignore[attr-defined]
+    mock_cv2.dnn = mock_dnn  # type: ignore[attr-defined]
+    mock_cv2.rectangle = MagicMock()  # type: ignore[attr-defined]
+    mock_cv2.putText = MagicMock()  # type: ignore[attr-defined]
+    mock_cv2.imshow = MagicMock()  # type: ignore[attr-defined]
+    mock_cv2.waitKey = MagicMock(return_value=ord("q"))  # type: ignore[attr-defined]
+    mock_cv2.destroyAllWindows = MagicMock()  # type: ignore[attr-defined]
+    mock_cv2.VideoCapture = MagicMock()  # type: ignore[attr-defined]
+    return mock_cv2
+
+
+@pytest.fixture()
+def classifier_module(monkeypatch: pytest.MonkeyPatch) -> Any:
+    mock_cv2 = _make_mock_cv2()
+    monkeypatch.setitem(sys.modules, "cv2", mock_cv2)
+    sys.modules.pop("activity_classifier", None)
+    module = importlib.import_module("activity_classifier")
+    return module
+
+
+def test_init_loads_kinetics_classes(classifier_module: Any) -> None:
+    repo_root = Path(__file__).resolve().parent.parent
+    class_file = str(repo_root / "action_recognition_kinetics.txt")
+    clf = classifier_module.ActivityClassifier(class_file=class_file)
+    assert len(clf.classes) == 400
+    assert clf.classes[0] == "abseiling"
+
+
+def test_init_missing_class_file_returns_empty_list(
+    classifier_module: Any, tmp_path: Path
+) -> None:
+    clf = classifier_module.ActivityClassifier(
+        class_file=str(tmp_path / "does_not_exist.txt")
+    )
+    assert clf.classes == []
+
+
+@pytest.mark.parametrize(
+    "kwargs",
+    [
+        {"sample_duration": 0},
+        {"sample_duration": -1},
+        {"sample_size": 0},
+        {"smoothing_frames": 0},
+        {"confidence_threshold": -0.01},
+        {"confidence_threshold": 1.01},
+        {"confidence_threshold": float("nan")},
+    ],
+)
+def test_init_rejects_invalid_parameters(
+    classifier_module: Any, kwargs: dict[str, Any]
+) -> None:
+    with pytest.raises(ValueError):
+        classifier_module.ActivityClassifier(**kwargs)
+
+
+def test_preprocess_blob_shape_and_calls(classifier_module: Any) -> None:
+    clf = classifier_module.ActivityClassifier(
+        class_file="missing.txt", sample_duration=4, sample_size=64
+    )
+    frames = [np.ones((100, 120, 3), dtype=np.uint8) for _ in range(4)]
+
+    blob = clf.preprocess_blob(frames)
+
+    assert blob.shape == (1, 3, 4, 64, 64)
+    assert sys.modules["cv2"].resize.call_count == 4
+    sys.modules["cv2"].dnn.blobFromImages.assert_called_once()
+    _, call_kwargs = sys.modules["cv2"].dnn.blobFromImages.call_args
+    assert call_kwargs["size"] == (64, 64)
+    assert call_kwargs["swapRB"] is True
+    assert call_kwargs["crop"] is False
+
+
+def test_preprocess_blob_rejects_empty_frames(classifier_module: Any) -> None:
+    clf = classifier_module.ActivityClassifier(class_file="missing.txt")
+    with pytest.raises(ValueError, match="empty"):
+        clf.preprocess_blob([])
+
+
+def test_preprocess_blob_rejects_invalid_frame_element(
+    classifier_module: Any,
+) -> None:
+    clf = classifier_module.ActivityClassifier(class_file="missing.txt")
+    with pytest.raises(ValueError, match="non-empty numpy.ndarray"):
+        clf.preprocess_blob([np.array([])])
+
+
+def test_smooth_prediction_majority_and_tie_breaking(classifier_module: Any) -> None:
+    clf = classifier_module.ActivityClassifier(
+        class_file="missing.txt", smoothing_frames=4, confidence_threshold=0.5
+    )
+
+    assert clf.smooth_prediction("walking", 0.2) == ("UNCERTAIN", 0.2)
+    # 1-1 tie resolves to most recent ("running") instead of stale "UNCERTAIN"
+    assert clf.smooth_prediction("running", 0.8) == ("running", 0.8)
+    assert clf.smooth_prediction("walking", 0.9) == ("walking", 0.9)
+    # History is ["UNCERTAIN", "running", "walking", "running"] -> "running" (2)
+    assert clf.smooth_prediction("running", 0.7) == ("running", 0.7)
+
+
+def test_smooth_prediction_rejects_non_finite_confidence(
+    classifier_module: Any,
+) -> None:
+    clf = classifier_module.ActivityClassifier(class_file="missing.txt")
+    with pytest.raises(ValueError, match="finite"):
+        clf.smooth_prediction("walking", float("nan"))
+
+
+def test_format_output_handles_1d_and_2d_probabilities(
+    classifier_module: Any, tmp_path: Path
+) -> None:
+    class_file = tmp_path / "classes.txt"
+    class_file.write_text("walking\nrunning\njumping\n", encoding="utf-8")
+
+    clf = classifier_module.ActivityClassifier(
+        class_file=str(class_file), smoothing_frames=3, confidence_threshold=0.3
+    )
+
+    out_1d = clf.format_output(np.array([0.1, 0.8, 0.1]))
+    assert out_1d == {
+        "predicted_activity": "running",
+        "raw_top_activity": "running",
+        "confidence": 0.8,
+        "is_confident": True,
+    }
+
+    out_2d = clf.format_output(np.array([[0.05, 0.05, 0.9]]))
+    assert out_2d["raw_top_activity"] == "jumping"
+    assert out_2d["confidence"] == 0.9
+    assert out_2d["is_confident"] is True
+
+
+def test_format_output_applies_stable_softmax_to_raw_logits(
+    classifier_module: Any, tmp_path: Path
+) -> None:
+    class_file = tmp_path / "classes.txt"
+    class_file.write_text("walking\nrunning\nsleeping\n", encoding="utf-8")
+
+    clf = classifier_module.ActivityClassifier(
+        class_file=str(class_file), smoothing_frames=1, confidence_threshold=0.5
+    )
+
+    # All-negative raw logits should normalize into valid probabilities > 0.5
+    out_neg = clf.format_output(np.array([[-0.2, -2.5, -3.0]]))
+    assert out_neg["raw_top_activity"] == "walking"
+    assert out_neg["predicted_activity"] == "walking"
+    assert 0.85 < out_neg["confidence"] < 0.90
+    assert out_neg["is_confident"] is True
+
+    # Large logits must not overflow exp()
+    out_large = clf.format_output(np.array([[1000.0, 1002.0, 999.0]]))
+    assert out_large["raw_top_activity"] == "running"
+    assert out_large["confidence"] == pytest.approx(0.8438, abs=1e-4)
+    assert out_large["is_confident"] is True
+
+
+def test_format_output_threshold_consistency_with_rounding(
+    classifier_module: Any, tmp_path: Path
+) -> None:
+    class_file = tmp_path / "classes.txt"
+    class_file.write_text("walking\nrunning\njumping\n", encoding="utf-8")
+
+    clf = classifier_module.ActivityClassifier(
+        class_file=str(class_file), smoothing_frames=1, confidence_threshold=0.30
+    )
+
+    # 0.29996 rounds to 0.3000, but is strictly below 0.30 threshold
+    out = clf.format_output(np.array([0.29996, 0.25, 0.25, 0.20004]))
+    assert out["predicted_activity"] == "UNCERTAIN"
+    assert out["is_confident"] is False
+
+
+def test_format_output_unknown_index_and_invalid_shapes(
+    classifier_module: Any,
+) -> None:
+    clf = classifier_module.ActivityClassifier(class_file="missing.txt")
+    out = clf.format_output(np.array([[0.1, 0.9]]))
+    assert out["raw_top_activity"] == "Unknown"
+
+    with pytest.raises(ValueError, match="empty"):
+        clf.format_output(np.array([]))
+    with pytest.raises(ValueError, match="batch size 1"):
+        clf.format_output(np.array([[0.5, 0.5], [0.5, 0.5]]))
+    with pytest.raises(ValueError, match="1D or 2D"):
+        clf.format_output(np.zeros((1, 1, 2)))
+    with pytest.raises(ValueError, match="finite"):
+        clf.format_output(np.array([[float("nan"), 1.0]]))
