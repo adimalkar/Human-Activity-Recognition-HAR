@@ -2,7 +2,13 @@ from collections import deque, Counter
 import math
 import numpy as np
 import cv2
-from typing import List, Dict, Any, Deque, Tuple
+from typing import List, Dict, Any, Deque, Iterable, Tuple
+
+
+def _validate_positive_int(value: Any, name: str) -> int:
+    if isinstance(value, bool) or not isinstance(value, int) or value < 1:
+        raise ValueError(f"{name} must be an integer >= 1")
+    return value
 
 
 class ActivityClassifier:
@@ -20,21 +26,22 @@ class ActivityClassifier:
         smoothing_frames: int = 5,
         confidence_threshold: float = 0.30
     ):
-        if sample_duration < 1:
-            raise ValueError("sample_duration must be at least 1")
-        if sample_size < 1:
-            raise ValueError("sample_size must be at least 1")
-        if smoothing_frames < 1:
-            raise ValueError("smoothing_frames must be at least 1")
-        if not math.isfinite(confidence_threshold) or not (
-            0.0 <= confidence_threshold <= 1.0
+        self.sample_duration = _validate_positive_int(
+            sample_duration, "sample_duration"
+        )
+        self.sample_size = _validate_positive_int(sample_size, "sample_size")
+        self.smoothing_frames = _validate_positive_int(
+            smoothing_frames, "smoothing_frames"
+        )
+        if (
+            isinstance(confidence_threshold, bool)
+            or not isinstance(confidence_threshold, (int, float))
+            or not math.isfinite(confidence_threshold)
+            or not (0.0 <= confidence_threshold <= 1.0)
         ):
             raise ValueError("confidence_threshold must be between 0.0 and 1.0")
 
-        self.sample_duration = sample_duration
-        self.sample_size = sample_size
-        self.smoothing_frames = smoothing_frames
-        self.confidence_threshold = confidence_threshold
+        self.confidence_threshold = float(confidence_threshold)
 
         self.classes: List[str] = self._load_classes(class_file)
         self.frame_buffer: Deque[np.ndarray] = deque(maxlen=self.sample_duration)
@@ -48,19 +55,24 @@ class ActivityClassifier:
         except (OSError, UnicodeDecodeError):
             return []
 
-    def preprocess_blob(self, frames: List[np.ndarray]) -> np.ndarray:
+    def preprocess_blob(self, frames: Iterable[np.ndarray]) -> np.ndarray:
         """
         Constructs a 5D spatial-temporal input blob from buffered frames
         matching (1, 3, sample_duration, sample_size, sample_size) geometry
         for 3D ResNets.
         """
-        if not frames:
+        if frames is None:
+            raise ValueError("frames must not be empty")
+        frame_list = list(frames)
+        if not frame_list:
             raise ValueError("frames must not be empty")
 
         resized = []
-        for f in frames:
+        for f in frame_list:
             if f is None or not isinstance(f, np.ndarray) or f.size == 0:
                 raise ValueError("Each frame must be a non-empty numpy.ndarray")
+            if f.ndim != 3 or f.shape[2] != 3:
+                raise ValueError("Each frame must have shape (H, W, 3)")
             resized.append(cv2.resize(f, (self.sample_size, self.sample_size)))
 
         # blobFromImages produces (N, C, H, W)
@@ -82,8 +94,13 @@ class ActivityClassifier:
         Applies majority voting over recent frames to stabilize high-speed
         video classification, breaking ties in favor of the most recent frame.
         """
-        if not math.isfinite(confidence):
-            raise ValueError("confidence must be finite")
+        if (
+            isinstance(confidence, bool)
+            or not isinstance(confidence, (int, float))
+            or not math.isfinite(confidence)
+            or not (0.0 <= confidence <= 1.0)
+        ):
+            raise ValueError("confidence must be finite and between 0.0 and 1.0")
 
         if confidence >= self.confidence_threshold:
             self.recent_predictions.append(top_class)

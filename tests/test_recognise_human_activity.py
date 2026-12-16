@@ -105,3 +105,192 @@ def test_main_processes_single_display_per_prediction_and_cleans_up(
     assert mock_cv2.putText.call_count == 1
     fake_cap.release.assert_called_once()
     mock_cv2.destroyAllWindows.assert_called_once()
+
+
+def test_main_does_not_mutate_buffered_frames_with_overlay(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    mock_cv2 = _install_mock_cv2(monkeypatch)
+
+    # Preserve input frame marker values across resize and simulate OpenCV in-place draw
+    mock_cv2.resize = MagicMock(  # type: ignore[attr-defined]
+        side_effect=lambda frame, dsize: np.full(
+            (dsize[1], dsize[0], 3), int(frame[0, 0, 0]), dtype=np.uint8
+        )
+    )
+
+    def mutate_in_place(img: np.ndarray, *args: object, **kwargs: object) -> None:
+        img[:40, :300] = 255
+
+    mock_cv2.rectangle = MagicMock(side_effect=mutate_in_place)  # type: ignore[attr-defined]
+
+    seen_batches: list[list[np.ndarray]] = []
+
+    def capture_blob(
+        imgs: list[np.ndarray], *args: object, **kwargs: object
+    ) -> np.ndarray:
+        assert isinstance(imgs, list)
+        seen_batches.append([img.copy() for img in imgs])
+        return np.zeros((len(imgs), 3, 112, 112), dtype=np.float32)
+
+    mock_cv2.dnn.blobFromImages = MagicMock(side_effect=capture_blob)
+
+    sys.modules.pop("recognise_human_activity", None)
+    module = importlib.import_module("recognise_human_activity")
+
+    classes_file = tmp_path / "classes.txt"
+    classes_file.write_text("walking\nrunning\n", encoding="utf-8")
+
+    param = module.Parameters(
+        classes_path=str(classes_file),
+        model_path="fake.onnx",
+        video_path="fake.mp4",
+    )
+    param.SAMPLE_DURATION = 2
+
+    f1 = np.full((10, 10, 3), 11, dtype=np.uint8)
+    f2 = np.full((10, 10, 3), 22, dtype=np.uint8)
+    f3 = np.full((10, 10, 3), 33, dtype=np.uint8)
+    fake_cap = MagicMock()
+    fake_cap.read.side_effect = [
+        (True, f1),
+        (True, f2),
+        (True, f3),
+        (False, None),
+    ]
+    mock_cv2.VideoCapture.return_value = fake_cap
+
+    fake_net = MagicMock()
+    fake_net.forward.return_value = np.array([[0.8, 0.2]])
+    mock_cv2.dnn.readNet.return_value = fake_net
+
+    module.main(param)
+
+    assert len(seen_batches) == 2
+    # Second prediction window contains [f2, f3]; f2 must NOT have 255 overlay pixels
+    assert np.all(seen_batches[1][0] == 22)
+    assert np.all(seen_batches[1][1] == 33)
+
+
+def test_parameters_empty_classes_path_does_not_fallback(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _install_mock_cv2(monkeypatch)
+    sys.modules.pop("recognise_human_activity", None)
+    module = importlib.import_module("recognise_human_activity")
+
+    with pytest.raises(OSError):
+        module.Parameters(classes_path="")
+
+
+@pytest.mark.parametrize(
+    "attr,bad_value",
+    [
+        ("SAMPLE_DURATION", 0),
+        ("SAMPLE_DURATION", -2),
+        ("SAMPLE_DURATION", True),
+        ("SAMPLE_SIZE", 0),
+        ("SAMPLE_SIZE", False),
+    ],
+)
+def test_main_rejects_invalid_sample_settings(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, attr: str, bad_value: object
+) -> None:
+    _install_mock_cv2(monkeypatch)
+    sys.modules.pop("recognise_human_activity", None)
+    module = importlib.import_module("recognise_human_activity")
+
+    classes_file = tmp_path / "classes.txt"
+    classes_file.write_text("walking\n", encoding="utf-8")
+    param = module.Parameters(classes_path=str(classes_file))
+    setattr(param, attr, bad_value)
+
+    with pytest.raises(ValueError):
+        module.main(param)
+
+
+def test_main_exits_cleanly_when_stream_fails_to_open(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    mock_cv2 = _install_mock_cv2(monkeypatch)
+    sys.modules.pop("recognise_human_activity", None)
+    module = importlib.import_module("recognise_human_activity")
+
+    classes_file = tmp_path / "classes.txt"
+    classes_file.write_text("walking\n", encoding="utf-8")
+    param = module.Parameters(classes_path=str(classes_file), video_path=None)
+
+    fake_cap = MagicMock()
+    fake_cap.isOpened.return_value = False
+    mock_cv2.VideoCapture.return_value = fake_cap
+
+    module.main(param)
+
+    mock_cv2.VideoCapture.assert_called_once_with(0)
+    fake_cap.read.assert_not_called()
+    fake_cap.release.assert_called_once()
+    mock_cv2.destroyAllWindows.assert_called_once()
+
+
+@pytest.mark.parametrize(
+    "bad_output",
+    [np.array([]), np.array([[float("nan"), 1.0]])],
+)
+def test_main_rejects_invalid_model_outputs_and_cleans_up(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, bad_output: np.ndarray
+) -> None:
+    mock_cv2 = _install_mock_cv2(monkeypatch)
+    sys.modules.pop("recognise_human_activity", None)
+    module = importlib.import_module("recognise_human_activity")
+
+    classes_file = tmp_path / "classes.txt"
+    classes_file.write_text("walking\nrunning\n", encoding="utf-8")
+    param = module.Parameters(classes_path=str(classes_file), video_path="clip.mp4")
+    param.SAMPLE_DURATION = 1
+
+    fake_cap = MagicMock()
+    fake_cap.read.return_value = (True, np.zeros((10, 10, 3), dtype=np.uint8))
+    mock_cv2.VideoCapture.return_value = fake_cap
+
+    fake_net = MagicMock()
+    fake_net.forward.return_value = bad_output
+    mock_cv2.dnn.readNet.return_value = fake_net
+
+    with pytest.raises(ValueError, match="Model forward pass"):
+        module.main(param)
+
+    fake_cap.release.assert_called_once()
+    mock_cv2.destroyAllWindows.assert_called_once()
+
+
+def test_main_breaks_on_q_key_and_handles_none_frame(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    mock_cv2 = _install_mock_cv2(monkeypatch)
+    mock_cv2.waitKey = MagicMock(return_value=ord("q"))  # type: ignore[attr-defined]
+    sys.modules.pop("recognise_human_activity", None)
+    module = importlib.import_module("recognise_human_activity")
+
+    classes_file = tmp_path / "classes.txt"
+    classes_file.write_text("walking\n", encoding="utf-8")
+    param = module.Parameters(classes_path=str(classes_file), video_path="clip.mp4")
+    param.SAMPLE_DURATION = 1
+
+    fake_cap = MagicMock()
+    fake_cap.read.side_effect = [
+        (True, np.zeros((10, 10, 3), dtype=np.uint8)),
+        (True, np.zeros((10, 10, 3), dtype=np.uint8)),
+    ]
+    mock_cv2.VideoCapture.return_value = fake_cap
+
+    fake_net = MagicMock()
+    fake_net.forward.return_value = np.array([[0.9]])
+    mock_cv2.dnn.readNet.return_value = fake_net
+
+    module.main(param)
+    assert mock_cv2.imshow.call_count == 1
+
+    # Also verify (True, None) breaks cleanly without crashing resize
+    fake_cap.read.side_effect = [(True, None)]
+    module.main(param)
+    assert fake_cap.release.call_count == 2

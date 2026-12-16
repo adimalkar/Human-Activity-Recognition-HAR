@@ -14,13 +14,15 @@ class Parameters:
         model_path: str = "model/resnet-34_kinetics.onnx",
         video_path: Optional[str] = "test/example1.mp4",
     ):
-        resolved_classes = classes_path or "model/action_recognition_kinetics.txt"
-        if (
-            classes_path is None
-            and not os.path.exists(resolved_classes)
-            and os.path.exists("action_recognition_kinetics.txt")
-        ):
-            resolved_classes = "action_recognition_kinetics.txt"
+        if classes_path is None:
+            resolved_classes = "model/action_recognition_kinetics.txt"
+            if (
+                not os.path.exists(resolved_classes)
+                and os.path.exists("action_recognition_kinetics.txt")
+            ):
+                resolved_classes = "action_recognition_kinetics.txt"
+        else:
+            resolved_classes = classes_path
 
         with open(resolved_classes, "r", encoding="utf-8") as f:
             self.CLASSES = [line.strip() for line in f if line.strip()]
@@ -37,6 +39,19 @@ def main(param: Optional[Parameters] = None) -> None:
     if param is None:
         param = Parameters()
 
+    if (
+        isinstance(param.SAMPLE_DURATION, bool)
+        or not isinstance(param.SAMPLE_DURATION, int)
+        or param.SAMPLE_DURATION < 1
+    ):
+        raise ValueError("SAMPLE_DURATION must be an integer >= 1")
+    if (
+        isinstance(param.SAMPLE_SIZE, bool)
+        or not isinstance(param.SAMPLE_SIZE, int)
+        or param.SAMPLE_SIZE < 1
+    ):
+        raise ValueError("SAMPLE_SIZE must be an integer >= 1")
+
     # A Double ended queue to store our frames captured and with time
     # old frames will pop out of the deque
     captures: Deque[np.ndarray] = deque(maxlen=param.SAMPLE_DURATION)
@@ -51,12 +66,16 @@ def main(param: Optional[Parameters] = None) -> None:
     vs = cv2.VideoCapture(param.VIDEO_PATH if param.VIDEO_PATH else 0)
 
     try:
+        if not vs.isOpened():
+            print("[ERROR] unable to open video stream - exiting")
+            return
+
         while True:
             # Loop over and read capture from the given video input
             (grabbed, capture) = vs.read()
 
             # break when no frame is grabbed (or end if the video)
-            if not grabbed:
+            if not grabbed or capture is None or capture.size == 0:
                 print("[INFO] no capture read from stream - exiting")
                 break
 
@@ -73,7 +92,7 @@ def main(param: Optional[Parameters] = None) -> None:
             # We will use SAMPLE_SIZE as height and width for
             # modifying the captured frame
             imageBlob = cv2.dnn.blobFromImages(
-                captures,
+                list(captures),
                 1.0,
                 (param.SAMPLE_SIZE, param.SAMPLE_SIZE),
                 (114.7748, 107.7354, 99.4750),
@@ -90,18 +109,24 @@ def main(param: Optional[Parameters] = None) -> None:
             # Forward pass through model to make prediction
             net.setInput(imageBlob)
             outputs = net.forward()
+            outputs_arr = np.asarray(outputs, dtype=np.float64)
+            if outputs_arr.size == 0:
+                raise ValueError("Model forward pass returned empty output")
+            if not np.all(np.isfinite(outputs_arr)):
+                raise ValueError("Model forward pass returned non-finite output")
             # Index the maximum probability
-            idx = int(np.argmax(outputs))
+            idx = int(np.argmax(outputs_arr))
             label = param.CLASSES[idx] if idx < len(param.CLASSES) else "Unknown"
 
             # Check if the label indicates "sleeping"
             if "sleeping" in label.lower():
                 print("Warning: The person is sleeping!")
 
-            # Show the predicted activity
-            cv2.rectangle(capture, (0, 0), (300, 40), (255, 255, 255), -1)
+            # Show the predicted activity on a copy so buffered frames remain unmodified
+            display_frame = capture.copy()
+            cv2.rectangle(display_frame, (0, 0), (300, 40), (255, 255, 255), -1)
             cv2.putText(
-                capture,
+                display_frame,
                 label,
                 (10, 25),
                 cv2.FONT_HERSHEY_SIMPLEX,
@@ -111,7 +136,7 @@ def main(param: Optional[Parameters] = None) -> None:
             )
 
             # Display it on the screen
-            cv2.imshow("Human Activity Recognition", capture)
+            cv2.imshow("Human Activity Recognition", display_frame)
 
             key = cv2.waitKey(1) & 0xFF
             # Press key 'q' to break the loop
