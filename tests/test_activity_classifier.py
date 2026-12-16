@@ -79,11 +79,16 @@ def test_init_missing_class_file_returns_empty_list(
     [
         {"sample_duration": 0},
         {"sample_duration": -1},
+        {"sample_duration": True},
+        {"sample_duration": 1.5},
         {"sample_size": 0},
+        {"sample_size": False},
         {"smoothing_frames": 0},
+        {"smoothing_frames": True},
         {"confidence_threshold": -0.01},
         {"confidence_threshold": 1.01},
         {"confidence_threshold": float("nan")},
+        {"confidence_threshold": True},
     ],
 )
 def test_init_rejects_invalid_parameters(
@@ -114,6 +119,18 @@ def test_preprocess_blob_rejects_empty_frames(classifier_module: Any) -> None:
     clf = classifier_module.ActivityClassifier(class_file="missing.txt")
     with pytest.raises(ValueError, match="empty"):
         clf.preprocess_blob([])
+    empty_frames: list[np.ndarray] = []
+    with pytest.raises(ValueError, match="empty"):
+        clf.preprocess_blob(iter(empty_frames))
+
+
+def test_preprocess_blob_accepts_generator_frames(classifier_module: Any) -> None:
+    clf = classifier_module.ActivityClassifier(
+        class_file="missing.txt", sample_duration=2, sample_size=32
+    )
+    gen = (np.ones((20, 20, 3), dtype=np.uint8) for _ in range(2))
+    blob = clf.preprocess_blob(gen)
+    assert blob.shape == (1, 3, 2, 32, 32)
 
 
 def test_preprocess_blob_rejects_invalid_frame_element(
@@ -122,6 +139,22 @@ def test_preprocess_blob_rejects_invalid_frame_element(
     clf = classifier_module.ActivityClassifier(class_file="missing.txt")
     with pytest.raises(ValueError, match="non-empty numpy.ndarray"):
         clf.preprocess_blob([np.array([])])
+
+
+@pytest.mark.parametrize(
+    "bad_frame",
+    [
+        np.ones((10, 10), dtype=np.uint8),
+        np.ones((10, 10, 4), dtype=np.uint8),
+        np.ones((1, 10, 10, 3), dtype=np.uint8),
+    ],
+)
+def test_preprocess_blob_rejects_non_3_channel_frames(
+    classifier_module: Any, bad_frame: np.ndarray
+) -> None:
+    clf = classifier_module.ActivityClassifier(class_file="missing.txt")
+    with pytest.raises(ValueError, match=r"\(H, W, 3\)"):
+        clf.preprocess_blob([bad_frame])
 
 
 def test_smooth_prediction_majority_and_tie_breaking(classifier_module: Any) -> None:
@@ -137,12 +170,16 @@ def test_smooth_prediction_majority_and_tie_breaking(classifier_module: Any) -> 
     assert clf.smooth_prediction("running", 0.7) == ("running", 0.7)
 
 
-def test_smooth_prediction_rejects_non_finite_confidence(
-    classifier_module: Any,
+@pytest.mark.parametrize(
+    "bad_conf",
+    [float("nan"), float("inf"), -0.01, 1.01, True],
+)
+def test_smooth_prediction_rejects_invalid_confidence(
+    classifier_module: Any, bad_conf: Any
 ) -> None:
     clf = classifier_module.ActivityClassifier(class_file="missing.txt")
-    with pytest.raises(ValueError, match="finite"):
-        clf.smooth_prediction("walking", float("nan"))
+    with pytest.raises(ValueError, match="confidence"):
+        clf.smooth_prediction("walking", bad_conf)
 
 
 def test_format_output_handles_1d_and_2d_probabilities(
