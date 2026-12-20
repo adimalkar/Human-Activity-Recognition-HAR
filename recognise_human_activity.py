@@ -78,6 +78,12 @@ def main(param: Optional[Parameters] = None) -> None:
             if not grabbed or capture is None or capture.size == 0:
                 print("[INFO] no capture read from stream - exiting")
                 break
+            if (
+                not isinstance(capture, np.ndarray)
+                or capture.ndim != 3
+                or capture.shape[2] != 3
+            ):
+                raise ValueError("Captured frame must have shape (H, W, 3)")
 
             # resize frame and append it to our deque
             capture = cv2.resize(capture, dsize=(550, 400))
@@ -109,13 +115,33 @@ def main(param: Optional[Parameters] = None) -> None:
             # Forward pass through model to make prediction
             net.setInput(imageBlob)
             outputs = net.forward()
-            outputs_arr = np.asarray(outputs, dtype=np.float64)
-            if outputs_arr.size == 0:
+            raw_outputs = np.asarray(outputs)
+            if raw_outputs.size == 0:
                 raise ValueError("Model forward pass returned empty output")
-            if not np.all(np.isfinite(outputs_arr)):
+            if (
+                not np.issubdtype(raw_outputs.dtype, np.number)
+                or np.issubdtype(raw_outputs.dtype, np.complexfloating)
+            ):
+                raise ValueError("Model forward pass returned non-numeric output")
+            outputs_arr = raw_outputs.astype(np.float64, copy=False)
+            if outputs_arr.ndim == 1:
+                scores = outputs_arr
+            elif outputs_arr.ndim == 2:
+                if outputs_arr.shape[0] != 1:
+                    raise ValueError(
+                        "Model forward pass expected batch size 1, "
+                        f"got shape {outputs_arr.shape}"
+                    )
+                scores = outputs_arr[0]
+            else:
+                raise ValueError(
+                    "Model forward pass expected 1D or 2D output, "
+                    f"got {outputs_arr.ndim}D"
+                )
+            if not np.all(np.isfinite(scores)):
                 raise ValueError("Model forward pass returned non-finite output")
             # Index the maximum probability
-            idx = int(np.argmax(outputs_arr))
+            idx = int(np.argmax(scores))
             label = param.CLASSES[idx] if idx < len(param.CLASSES) else "Unknown"
 
             # Check if the label indicates "sleeping"

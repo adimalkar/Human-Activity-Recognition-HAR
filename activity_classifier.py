@@ -1,5 +1,6 @@
 from collections import deque, Counter
 import math
+import numbers
 import numpy as np
 import cv2
 from typing import List, Dict, Any, Deque, Iterable, Tuple
@@ -9,6 +10,15 @@ def _validate_positive_int(value: Any, name: str) -> int:
     if isinstance(value, bool) or not isinstance(value, int) or value < 1:
         raise ValueError(f"{name} must be an integer >= 1")
     return value
+
+
+def _validate_probability(value: Any, name: str) -> float:
+    if isinstance(value, (bool, np.bool_)) or not isinstance(value, numbers.Real):
+        raise ValueError(f"{name} must be finite and between 0.0 and 1.0")
+    prob = float(value)
+    if not math.isfinite(prob) or not (0.0 <= prob <= 1.0):
+        raise ValueError(f"{name} must be finite and between 0.0 and 1.0")
+    return prob
 
 
 class ActivityClassifier:
@@ -33,15 +43,9 @@ class ActivityClassifier:
         self.smoothing_frames = _validate_positive_int(
             smoothing_frames, "smoothing_frames"
         )
-        if (
-            isinstance(confidence_threshold, bool)
-            or not isinstance(confidence_threshold, (int, float))
-            or not math.isfinite(confidence_threshold)
-            or not (0.0 <= confidence_threshold <= 1.0)
-        ):
-            raise ValueError("confidence_threshold must be between 0.0 and 1.0")
-
-        self.confidence_threshold = float(confidence_threshold)
+        self.confidence_threshold = _validate_probability(
+            confidence_threshold, "confidence_threshold"
+        )
 
         self.classes: List[str] = self._load_classes(class_file)
         self.frame_buffer: Deque[np.ndarray] = deque(maxlen=self.sample_duration)
@@ -94,15 +98,9 @@ class ActivityClassifier:
         Applies majority voting over recent frames to stabilize high-speed
         video classification, breaking ties in favor of the most recent frame.
         """
-        if (
-            isinstance(confidence, bool)
-            or not isinstance(confidence, (int, float))
-            or not math.isfinite(confidence)
-            or not (0.0 <= confidence <= 1.0)
-        ):
-            raise ValueError("confidence must be finite and between 0.0 and 1.0")
+        prob = _validate_probability(confidence, "confidence")
 
-        if confidence >= self.confidence_threshold:
+        if prob >= self.confidence_threshold:
             self.recent_predictions.append(top_class)
         else:
             self.recent_predictions.append("UNCERTAIN")
@@ -110,16 +108,22 @@ class ActivityClassifier:
         # Majority vote; iterate in reverse so ties resolve to the newest prediction
         vote_counts = Counter(reversed(self.recent_predictions))
         stabilized_class, _ = vote_counts.most_common(1)[0]
-        return stabilized_class, round(confidence, 4)
+        return stabilized_class, round(prob, 4)
 
     def format_output(self, raw_probs: np.ndarray) -> Dict[str, Any]:
         """
         Extracts top predictions, normalizes logits via softmax when needed,
         and applies temporal smoothing.
         """
-        arr = np.asarray(raw_probs, dtype=np.float64)
-        if arr.size == 0:
+        raw_arr = np.asarray(raw_probs)
+        if raw_arr.size == 0:
             raise ValueError("raw_probs must not be empty")
+        if (
+            not np.issubdtype(raw_arr.dtype, np.number)
+            or np.issubdtype(raw_arr.dtype, np.complexfloating)
+        ):
+            raise ValueError("raw_probs must contain only real numeric values")
+        arr = raw_arr.astype(np.float64, copy=False)
         if arr.ndim == 1:
             scores = arr
         elif arr.ndim == 2:
