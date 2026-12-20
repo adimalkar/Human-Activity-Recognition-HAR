@@ -234,7 +234,16 @@ def test_main_exits_cleanly_when_stream_fails_to_open(
 
 @pytest.mark.parametrize(
     "bad_output",
-    [np.array([]), np.array([[float("nan"), 1.0]])],
+    [
+        np.array([]),
+        np.array([[float("nan"), 1.0]]),
+        np.array([[0.1, 0.2], [0.9, 0.3]]),
+        np.zeros((1, 1, 2)),
+        np.array(0.9),
+        np.array([[True, False]]),
+        np.array([[1 + 2j, 0 + 0j]]),
+        np.array([["0.1", "0.9"]]),
+    ],
 )
 def test_main_rejects_invalid_model_outputs_and_cleans_up(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, bad_output: np.ndarray
@@ -257,6 +266,65 @@ def test_main_rejects_invalid_model_outputs_and_cleans_up(
     mock_cv2.dnn.readNet.return_value = fake_net
 
     with pytest.raises(ValueError, match="Model forward pass"):
+        module.main(param)
+
+    fake_cap.release.assert_called_once()
+    mock_cv2.destroyAllWindows.assert_called_once()
+
+
+def test_main_accepts_1d_model_output(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    mock_cv2 = _install_mock_cv2(monkeypatch)
+    sys.modules.pop("recognise_human_activity", None)
+    module = importlib.import_module("recognise_human_activity")
+
+    classes_file = tmp_path / "classes.txt"
+    classes_file.write_text("walking\nrunning\n", encoding="utf-8")
+    param = module.Parameters(classes_path=str(classes_file), video_path="clip.mp4")
+    param.SAMPLE_DURATION = 1
+
+    fake_cap = MagicMock()
+    fake_cap.read.side_effect = [
+        (True, np.zeros((10, 10, 3), dtype=np.uint8)),
+        (False, None),
+    ]
+    mock_cv2.VideoCapture.return_value = fake_cap
+
+    fake_net = MagicMock()
+    fake_net.forward.return_value = np.array([0.2, 0.8], dtype=np.float32)
+    mock_cv2.dnn.readNet.return_value = fake_net
+
+    module.main(param)
+
+    mock_cv2.putText.assert_called_once()
+    assert mock_cv2.putText.call_args.args[1] == "running"
+
+
+@pytest.mark.parametrize(
+    "bad_frame",
+    [
+        np.zeros((10, 10), dtype=np.uint8),
+        np.zeros((10, 10, 4), dtype=np.uint8),
+    ],
+)
+def test_main_rejects_non_3_channel_capture_and_cleans_up(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, bad_frame: np.ndarray
+) -> None:
+    mock_cv2 = _install_mock_cv2(monkeypatch)
+    sys.modules.pop("recognise_human_activity", None)
+    module = importlib.import_module("recognise_human_activity")
+
+    classes_file = tmp_path / "classes.txt"
+    classes_file.write_text("walking\n", encoding="utf-8")
+    param = module.Parameters(classes_path=str(classes_file), video_path="clip.mp4")
+    param.SAMPLE_DURATION = 1
+
+    fake_cap = MagicMock()
+    fake_cap.read.return_value = (True, bad_frame)
+    mock_cv2.VideoCapture.return_value = fake_cap
+
+    with pytest.raises(ValueError, match=r"\(H, W, 3\)"):
         module.main(param)
 
     fake_cap.release.assert_called_once()

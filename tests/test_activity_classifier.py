@@ -172,7 +172,7 @@ def test_smooth_prediction_majority_and_tie_breaking(classifier_module: Any) -> 
 
 @pytest.mark.parametrize(
     "bad_conf",
-    [float("nan"), float("inf"), -0.01, 1.01, True],
+    [float("nan"), float("inf"), -0.01, 1.01, True, np.bool_(True), np.float32("nan")],
 )
 def test_smooth_prediction_rejects_invalid_confidence(
     classifier_module: Any, bad_conf: Any
@@ -180,6 +180,33 @@ def test_smooth_prediction_rejects_invalid_confidence(
     clf = classifier_module.ActivityClassifier(class_file="missing.txt")
     with pytest.raises(ValueError, match="confidence"):
         clf.smooth_prediction("walking", bad_conf)
+
+
+def test_accepts_numpy_real_scalars_and_returns_python_float(
+    classifier_module: Any,
+) -> None:
+    clf = classifier_module.ActivityClassifier(
+        class_file="missing.txt",
+        smoothing_frames=2,
+        confidence_threshold=np.float32(0.4),
+    )
+    assert type(clf.confidence_threshold) is float
+    assert clf.confidence_threshold == pytest.approx(0.4, abs=1e-6)
+
+    label, conf = clf.smooth_prediction("walking", np.float32(0.85))
+    assert label == "walking"
+    assert type(conf) is float
+    assert conf == pytest.approx(0.85, abs=1e-4)
+
+    label2, conf2 = clf.smooth_prediction("running", np.int64(1))
+    assert label2 == "running"
+    assert type(conf2) is float
+    assert conf2 == 1.0
+
+    with pytest.raises(ValueError, match="confidence_threshold"):
+        classifier_module.ActivityClassifier(
+            class_file="missing.txt", confidence_threshold=np.bool_(True)
+        )
 
 
 def test_format_output_handles_1d_and_2d_probabilities(
@@ -261,3 +288,32 @@ def test_format_output_unknown_index_and_invalid_shapes(
         clf.format_output(np.zeros((1, 1, 2)))
     with pytest.raises(ValueError, match="finite"):
         clf.format_output(np.array([[float("nan"), 1.0]]))
+
+
+@pytest.mark.parametrize(
+    "bad_probs",
+    [
+        np.array([True, False]),
+        np.array([1 + 2j, 0 + 0j]),
+        np.array(["0.2", "0.8"]),
+        np.array([None, None]),
+    ],
+)
+def test_format_output_rejects_non_real_numeric_dtypes(
+    classifier_module: Any, bad_probs: np.ndarray
+) -> None:
+    clf = classifier_module.ActivityClassifier(class_file="missing.txt")
+    with pytest.raises(ValueError, match="real numeric"):
+        clf.format_output(bad_probs)
+
+
+def test_format_output_accepts_float32_array(
+    classifier_module: Any, tmp_path: Path
+) -> None:
+    class_file = tmp_path / "classes.txt"
+    class_file.write_text("walking\nrunning\n", encoding="utf-8")
+    clf = classifier_module.ActivityClassifier(class_file=str(class_file))
+    out = clf.format_output(np.array([[0.25, 0.75]], dtype=np.float32))
+    assert out["predicted_activity"] == "running"
+    assert type(out["confidence"]) is float
+    assert out["confidence"] == 0.75
