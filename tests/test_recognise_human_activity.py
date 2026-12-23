@@ -183,14 +183,29 @@ def test_parameters_empty_classes_path_does_not_fallback(
         module.Parameters(classes_path="")
 
 
+def test_parameters_default_classes_resolves_from_other_cwd(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    _install_mock_cv2(monkeypatch)
+    sys.modules.pop("recognise_human_activity", None)
+    module = importlib.import_module("recognise_human_activity")
+
+    monkeypatch.chdir(tmp_path)
+    param = module.Parameters()
+    assert len(param.CLASSES) == 400
+    assert param.CLASSES[0] == "abseiling"
+
+
 @pytest.mark.parametrize(
     "attr,bad_value",
     [
         ("SAMPLE_DURATION", 0),
         ("SAMPLE_DURATION", -2),
         ("SAMPLE_DURATION", True),
+        ("SAMPLE_DURATION", np.bool_(True)),
         ("SAMPLE_SIZE", 0),
         ("SAMPLE_SIZE", False),
+        ("SAMPLE_SIZE", np.bool_(False)),
     ],
 )
 def test_main_rejects_invalid_sample_settings(
@@ -301,15 +316,49 @@ def test_main_accepts_1d_model_output(
     assert mock_cv2.putText.call_args.args[1] == "running"
 
 
+def test_main_accepts_numpy_integer_sample_settings(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    mock_cv2 = _install_mock_cv2(monkeypatch)
+    sys.modules.pop("recognise_human_activity", None)
+    module = importlib.import_module("recognise_human_activity")
+
+    classes_file = tmp_path / "classes.txt"
+    classes_file.write_text("walking\nrunning\n", encoding="utf-8")
+    param = module.Parameters(classes_path=str(classes_file), video_path="clip.mp4")
+    param.SAMPLE_DURATION = np.int64(1)  # type: ignore[assignment]
+    param.SAMPLE_SIZE = np.int32(64)  # type: ignore[assignment]
+
+    fake_cap = MagicMock()
+    fake_cap.read.side_effect = [
+        (True, np.zeros((10, 10, 3), dtype=np.uint8)),
+        (False, None),
+    ]
+    mock_cv2.VideoCapture.return_value = fake_cap
+
+    fake_net = MagicMock()
+    fake_net.forward.return_value = np.array([[0.2, 0.8]])
+    mock_cv2.dnn.readNet.return_value = fake_net
+
+    module.main(param)
+
+    _, blob_args, _ = mock_cv2.dnn.blobFromImages.mock_calls[0]
+    assert blob_args[2] == (64, 64)
+    assert type(blob_args[2][0]) is int
+    mock_cv2.imshow.assert_called_once()
+
+
 @pytest.mark.parametrize(
     "bad_frame",
     [
         np.zeros((10, 10), dtype=np.uint8),
         np.zeros((10, 10, 4), dtype=np.uint8),
+        [[1, 2, 3]],
+        "frame",
     ],
 )
 def test_main_rejects_non_3_channel_capture_and_cleans_up(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, bad_frame: np.ndarray
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, bad_frame: object
 ) -> None:
     mock_cv2 = _install_mock_cv2(monkeypatch)
     sys.modules.pop("recognise_human_activity", None)
@@ -358,7 +407,8 @@ def test_main_breaks_on_q_key_and_handles_none_frame(
     module.main(param)
     assert mock_cv2.imshow.call_count == 1
 
-    # Also verify (True, None) breaks cleanly without crashing resize
-    fake_cap.read.side_effect = [(True, None)]
-    module.main(param)
-    assert fake_cap.release.call_count == 2
+    # Also verify (True, None) and empty arrays break cleanly without crashing resize
+    for empty_frame in (None, np.array([]), np.zeros((0, 10, 3), dtype=np.uint8)):
+        fake_cap.read.side_effect = [(True, empty_frame)]
+        module.main(param)
+    assert fake_cap.release.call_count == 4

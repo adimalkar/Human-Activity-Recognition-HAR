@@ -1,5 +1,6 @@
 # Required imports
 from collections import deque
+import numbers
 import os
 from typing import Deque, Optional
 import numpy as np
@@ -16,11 +17,16 @@ class Parameters:
     ):
         if classes_path is None:
             resolved_classes = "model/action_recognition_kinetics.txt"
-            if (
-                not os.path.exists(resolved_classes)
-                and os.path.exists("action_recognition_kinetics.txt")
-            ):
-                resolved_classes = "action_recognition_kinetics.txt"
+            if not os.path.exists(resolved_classes):
+                if os.path.exists("action_recognition_kinetics.txt"):
+                    resolved_classes = "action_recognition_kinetics.txt"
+                else:
+                    module_classes = os.path.join(
+                        os.path.dirname(os.path.abspath(__file__)),
+                        "action_recognition_kinetics.txt",
+                    )
+                    if os.path.exists(module_classes):
+                        resolved_classes = module_classes
         else:
             resolved_classes = classes_path
 
@@ -40,21 +46,23 @@ def main(param: Optional[Parameters] = None) -> None:
         param = Parameters()
 
     if (
-        isinstance(param.SAMPLE_DURATION, bool)
-        or not isinstance(param.SAMPLE_DURATION, int)
-        or param.SAMPLE_DURATION < 1
+        isinstance(param.SAMPLE_DURATION, (bool, np.bool_))
+        or not isinstance(param.SAMPLE_DURATION, numbers.Integral)
+        or int(param.SAMPLE_DURATION) < 1
     ):
         raise ValueError("SAMPLE_DURATION must be an integer >= 1")
+    sample_duration = int(param.SAMPLE_DURATION)
     if (
-        isinstance(param.SAMPLE_SIZE, bool)
-        or not isinstance(param.SAMPLE_SIZE, int)
-        or param.SAMPLE_SIZE < 1
+        isinstance(param.SAMPLE_SIZE, (bool, np.bool_))
+        or not isinstance(param.SAMPLE_SIZE, numbers.Integral)
+        or int(param.SAMPLE_SIZE) < 1
     ):
         raise ValueError("SAMPLE_SIZE must be an integer >= 1")
+    sample_size = int(param.SAMPLE_SIZE)
 
     # A Double ended queue to store our frames captured and with time
     # old frames will pop out of the deque
-    captures: Deque[np.ndarray] = deque(maxlen=param.SAMPLE_DURATION)
+    captures: Deque[np.ndarray] = deque(maxlen=sample_duration)
 
     # load the human activity recognition model
     print("[INFO] loading human activity recognition model...")
@@ -75,14 +83,15 @@ def main(param: Optional[Parameters] = None) -> None:
             (grabbed, capture) = vs.read()
 
             # break when no frame is grabbed (or end if the video)
-            if not grabbed or capture is None or capture.size == 0:
+            if not grabbed or capture is None:
                 print("[INFO] no capture read from stream - exiting")
                 break
-            if (
-                not isinstance(capture, np.ndarray)
-                or capture.ndim != 3
-                or capture.shape[2] != 3
-            ):
+            if not isinstance(capture, np.ndarray):
+                raise ValueError("Captured frame must have shape (H, W, 3)")
+            if capture.size == 0:
+                print("[INFO] no capture read from stream - exiting")
+                break
+            if capture.ndim != 3 or capture.shape[2] != 3:
                 raise ValueError("Captured frame must have shape (H, W, 3)")
 
             # resize frame and append it to our deque
@@ -90,7 +99,7 @@ def main(param: Optional[Parameters] = None) -> None:
             captures.append(capture)
 
             # Process further only when the deque is filled
-            if len(captures) < param.SAMPLE_DURATION:
+            if len(captures) < sample_duration:
                 continue
 
             # now that our captures array is filled we can
@@ -100,7 +109,7 @@ def main(param: Optional[Parameters] = None) -> None:
             imageBlob = cv2.dnn.blobFromImages(
                 list(captures),
                 1.0,
-                (param.SAMPLE_SIZE, param.SAMPLE_SIZE),
+                (sample_size, sample_size),
                 (114.7748, 107.7354, 99.4750),
                 swapRB=True,
                 crop=True,

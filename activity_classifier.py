@@ -7,15 +7,24 @@ from typing import List, Dict, Any, Deque, Iterable, Tuple
 
 
 def _validate_positive_int(value: Any, name: str) -> int:
-    if isinstance(value, bool) or not isinstance(value, int) or value < 1:
+    if (
+        isinstance(value, (bool, np.bool_))
+        or not isinstance(value, numbers.Integral)
+    ):
         raise ValueError(f"{name} must be an integer >= 1")
-    return value
+    int_value = int(value)
+    if int_value < 1:
+        raise ValueError(f"{name} must be an integer >= 1")
+    return int_value
 
 
 def _validate_probability(value: Any, name: str) -> float:
     if isinstance(value, (bool, np.bool_)) or not isinstance(value, numbers.Real):
         raise ValueError(f"{name} must be finite and between 0.0 and 1.0")
-    prob = float(value)
+    try:
+        prob = float(value)
+    except OverflowError as exc:
+        raise ValueError(f"{name} must be finite and between 0.0 and 1.0") from exc
     if not math.isfinite(prob) or not (0.0 <= prob <= 1.0):
         raise ValueError(f"{name} must be finite and between 0.0 and 1.0")
     return prob
@@ -144,7 +153,8 @@ class ActivityClassifier:
         if is_prob_dist:
             probs = scores
         else:
-            shifted = scores - np.max(scores)
+            with np.errstate(over="ignore"):
+                shifted = scores - np.max(scores)
             exp_scores = np.exp(shifted)
             probs = exp_scores / np.sum(exp_scores)
 
