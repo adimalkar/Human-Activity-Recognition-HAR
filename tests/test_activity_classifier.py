@@ -209,6 +209,61 @@ def test_accepts_numpy_real_scalars_and_returns_python_float(
         )
 
 
+def test_accepts_numpy_integer_scalars_for_dimensions(
+    classifier_module: Any,
+) -> None:
+    clf = classifier_module.ActivityClassifier(
+        class_file="missing.txt",
+        sample_duration=np.int64(4),
+        sample_size=np.int32(64),
+        smoothing_frames=np.uint8(3),
+    )
+    assert type(clf.sample_duration) is int
+    assert clf.sample_duration == 4
+    assert type(clf.sample_size) is int
+    assert clf.sample_size == 64
+    assert type(clf.smoothing_frames) is int
+    assert clf.smoothing_frames == 3
+
+    for bad_bool in (np.bool_(True), np.bool_(False)):
+        with pytest.raises(ValueError, match="sample_duration"):
+            classifier_module.ActivityClassifier(
+                class_file="missing.txt", sample_duration=bad_bool
+            )
+
+
+@pytest.mark.parametrize("huge_int", [10**400, -(10**400)])
+def test_rejects_huge_integers_with_value_error_not_overflow(
+    classifier_module: Any, huge_int: int
+) -> None:
+    with pytest.raises(ValueError, match="confidence_threshold"):
+        classifier_module.ActivityClassifier(
+            class_file="missing.txt", confidence_threshold=huge_int
+        )
+    clf = classifier_module.ActivityClassifier(class_file="missing.txt")
+    with pytest.raises(ValueError, match="confidence"):
+        clf.smooth_prediction("walking", huge_int)
+
+
+def test_format_output_extreme_logits_no_warning(
+    classifier_module: Any, tmp_path: Path
+) -> None:
+    import warnings
+
+    class_file = tmp_path / "classes.txt"
+    class_file.write_text("walking\nrunning\n", encoding="utf-8")
+    clf = classifier_module.ActivityClassifier(class_file=str(class_file))
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", RuntimeWarning)
+        out = clf.format_output(np.array([1e308, -1e308]))
+
+    assert out["raw_top_activity"] == "walking"
+    assert out["predicted_activity"] == "walking"
+    assert out["confidence"] == 1.0
+    assert out["is_confident"] is True
+
+
 def test_format_output_handles_1d_and_2d_probabilities(
     classifier_module: Any, tmp_path: Path
 ) -> None:
