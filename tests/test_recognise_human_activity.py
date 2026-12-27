@@ -258,6 +258,9 @@ def test_main_exits_cleanly_when_stream_fails_to_open(
         np.array([[True, False]]),
         np.array([[1 + 2j, 0 + 0j]]),
         np.array([["0.1", "0.9"]]),
+        np.array([[np.timedelta64(1, "s"), np.timedelta64(5, "s")]]),
+        np.array([[np.timedelta64("NaT", "s"), np.timedelta64(5, "s")]]),
+        np.array([[np.datetime64("2026-01-01"), np.datetime64("2026-01-02")]]),
     ],
 )
 def test_main_rejects_invalid_model_outputs_and_cleans_up(
@@ -308,6 +311,37 @@ def test_main_accepts_1d_model_output(
 
     fake_net = MagicMock()
     fake_net.forward.return_value = np.array([0.2, 0.8], dtype=np.float32)
+    mock_cv2.dnn.readNet.return_value = fake_net
+
+    module.main(param)
+
+    mock_cv2.putText.assert_called_once()
+    assert mock_cv2.putText.call_args.args[1] == "running"
+
+
+def test_main_preserves_int64_argmax_precision(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    mock_cv2 = _install_mock_cv2(monkeypatch)
+    sys.modules.pop("recognise_human_activity", None)
+    module = importlib.import_module("recognise_human_activity")
+
+    classes_file = tmp_path / "classes.txt"
+    classes_file.write_text("walking\nrunning\n", encoding="utf-8")
+    param = module.Parameters(classes_path=str(classes_file), video_path="clip.mp4")
+    param.SAMPLE_DURATION = 1
+
+    fake_cap = MagicMock()
+    fake_cap.read.side_effect = [
+        (True, np.zeros((10, 10, 3), dtype=np.uint8)),
+        (False, None),
+    ]
+    mock_cv2.VideoCapture.return_value = fake_cap
+
+    fake_net = MagicMock()
+    fake_net.forward.return_value = np.array(
+        [[2**63 - 2, 2**63 - 1]], dtype=np.int64
+    )
     mock_cv2.dnn.readNet.return_value = fake_net
 
     module.main(param)

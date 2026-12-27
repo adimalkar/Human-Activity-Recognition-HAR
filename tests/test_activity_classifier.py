@@ -352,6 +352,9 @@ def test_format_output_unknown_index_and_invalid_shapes(
         np.array([1 + 2j, 0 + 0j]),
         np.array(["0.2", "0.8"]),
         np.array([None, None]),
+        np.array([np.timedelta64(1, "s"), np.timedelta64(5, "s")]),
+        np.array([np.timedelta64("NaT", "s"), np.timedelta64(5, "s")]),
+        np.array([np.datetime64("2026-01-01"), np.datetime64("2026-01-02")]),
     ],
 )
 def test_format_output_rejects_non_real_numeric_dtypes(
@@ -360,6 +363,45 @@ def test_format_output_rejects_non_real_numeric_dtypes(
     clf = classifier_module.ActivityClassifier(class_file="missing.txt")
     with pytest.raises(ValueError, match="real numeric"):
         clf.format_output(bad_probs)
+
+
+def test_format_output_preserves_argmax_precision(
+    classifier_module: Any, tmp_path: Path
+) -> None:
+    class_file = tmp_path / "classes.txt"
+    class_file.write_text("walking\nrunning\n", encoding="utf-8")
+    clf = classifier_module.ActivityClassifier(
+        class_file=str(class_file), smoothing_frames=1, confidence_threshold=0.5
+    )
+
+    # Softmax exp(-1e-17) rounds to 1.0 in float64, so argmax(probs) would flip to 0
+    out_close = clf.format_output(np.array([0.0, 1e-17], dtype=np.float64))
+    assert out_close["raw_top_activity"] == "running"
+    assert out_close["predicted_activity"] == "running"
+    assert out_close["confidence"] == 0.5
+
+    # int64 values above 2**53 lose precision when cast to float64
+    out_int64 = clf.format_output(np.array([2**63 - 2, 2**63 - 1], dtype=np.int64))
+    assert out_int64["raw_top_activity"] == "running"
+    assert out_int64["predicted_activity"] == "running"
+    assert out_int64["confidence"] == 0.5
+
+
+@pytest.mark.skipif(
+    not hasattr(np, "float128"), reason="float128 not supported on this platform"
+)
+def test_format_output_rejects_float128_overflow_without_warning(
+    classifier_module: Any,
+) -> None:
+    import warnings
+
+    clf = classifier_module.ActivityClassifier(class_file="missing.txt")
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", RuntimeWarning)
+        with pytest.raises(ValueError, match="finite"):
+            clf.format_output(
+                np.array([np.float128("1e308"), np.float128("1e309")])
+            )
 
 
 def test_format_output_accepts_float32_array(
