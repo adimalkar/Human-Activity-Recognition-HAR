@@ -127,21 +127,21 @@ class ActivityClassifier:
         raw_arr = np.asarray(raw_probs)
         if raw_arr.size == 0:
             raise ValueError("raw_probs must not be empty")
-        if (
-            not np.issubdtype(raw_arr.dtype, np.number)
-            or np.issubdtype(raw_arr.dtype, np.complexfloating)
-        ):
+        if raw_arr.dtype.kind not in ("i", "u", "f"):
             raise ValueError("raw_probs must contain only real numeric values")
-        arr = raw_arr.astype(np.float64, copy=False)
-        if arr.ndim == 1:
-            scores = arr
-        elif arr.ndim == 2:
-            if arr.shape[0] != 1:
-                raise ValueError(f"Expected batch size 1, got shape {arr.shape}")
-            scores = arr[0]
+        if raw_arr.ndim == 1:
+            raw_scores = raw_arr
+        elif raw_arr.ndim == 2:
+            if raw_arr.shape[0] != 1:
+                raise ValueError(f"Expected batch size 1, got shape {raw_arr.shape}")
+            raw_scores = raw_arr[0]
         else:
-            raise ValueError(f"Expected 1D or 2D array, got {arr.ndim}D")
+            raise ValueError(f"Expected 1D or 2D array, got {raw_arr.ndim}D")
 
+        if not np.all(np.isfinite(raw_scores)):
+            raise ValueError("raw_probs must contain only finite values")
+        with np.errstate(over="ignore"):
+            scores = raw_scores.astype(np.float64, copy=False)
         if not np.all(np.isfinite(scores)):
             raise ValueError("raw_probs must contain only finite values")
 
@@ -158,7 +158,7 @@ class ActivityClassifier:
             exp_scores = np.exp(shifted)
             probs = exp_scores / np.sum(exp_scores)
 
-        idx = int(np.argmax(probs))
+        idx = int(np.argmax(raw_scores))
         confidence = float(probs[idx])
         top_label = self.classes[idx] if idx < len(self.classes) else "Unknown"
         is_confident = confidence >= self.confidence_threshold

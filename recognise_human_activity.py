@@ -127,25 +127,21 @@ def main(param: Optional[Parameters] = None) -> None:
             raw_outputs = np.asarray(outputs)
             if raw_outputs.size == 0:
                 raise ValueError("Model forward pass returned empty output")
-            if (
-                not np.issubdtype(raw_outputs.dtype, np.number)
-                or np.issubdtype(raw_outputs.dtype, np.complexfloating)
-            ):
+            if raw_outputs.dtype.kind not in ("i", "u", "f"):
                 raise ValueError("Model forward pass returned non-numeric output")
-            outputs_arr = raw_outputs.astype(np.float64, copy=False)
-            if outputs_arr.ndim == 1:
-                scores = outputs_arr
-            elif outputs_arr.ndim == 2:
-                if outputs_arr.shape[0] != 1:
+            if raw_outputs.ndim == 1:
+                scores = raw_outputs
+            elif raw_outputs.ndim == 2:
+                if raw_outputs.shape[0] != 1:
                     raise ValueError(
                         "Model forward pass expected batch size 1, "
-                        f"got shape {outputs_arr.shape}"
+                        f"got shape {raw_outputs.shape}"
                     )
-                scores = outputs_arr[0]
+                scores = raw_outputs[0]
             else:
                 raise ValueError(
                     "Model forward pass expected 1D or 2D output, "
-                    f"got {outputs_arr.ndim}D"
+                    f"got {raw_outputs.ndim}D"
                 )
             if not np.all(np.isfinite(scores)):
                 raise ValueError("Model forward pass returned non-finite output")
