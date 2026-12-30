@@ -157,6 +157,40 @@ def test_preprocess_blob_rejects_non_3_channel_frames(
         clf.preprocess_blob([bad_frame])
 
 
+@pytest.mark.parametrize(
+    "bad_frame",
+    [
+        np.ones((10, 10, 3), dtype=bool),
+        np.ones((10, 10, 3), dtype=np.complex64),
+        np.ones((10, 10, 3), dtype=object),
+        np.full((10, 10, 3), "a"),
+        np.full((10, 10, 3), np.timedelta64(1, "s")),
+        np.full((10, 10, 3), np.datetime64("2026-01-01")),
+    ],
+)
+def test_preprocess_blob_rejects_non_numeric_frame_dtypes(
+    classifier_module: Any, bad_frame: np.ndarray
+) -> None:
+    clf = classifier_module.ActivityClassifier(class_file="missing.txt")
+    with pytest.raises(ValueError, match="real numeric"):
+        clf.preprocess_blob([bad_frame])
+
+
+def test_preprocess_blob_handles_masked_array_frames(
+    classifier_module: Any,
+) -> None:
+    clf = classifier_module.ActivityClassifier(
+        class_file="missing.txt", sample_duration=1, sample_size=32
+    )
+    masked_frame = np.ma.array(np.ones((10, 10, 3), dtype=np.uint8), mask=True)
+    with pytest.raises(ValueError, match="masked"):
+        clf.preprocess_blob([masked_frame])
+
+    unmasked_frame = np.ma.array(np.ones((10, 10, 3), dtype=np.uint8), mask=False)
+    blob = clf.preprocess_blob([unmasked_frame])
+    assert blob.shape == (1, 3, 1, 32, 32)
+
+
 def test_smooth_prediction_majority_and_tie_breaking(classifier_module: Any) -> None:
     clf = classifier_module.ActivityClassifier(
         class_file="missing.txt", smoothing_frames=4, confidence_threshold=0.5
@@ -414,3 +448,31 @@ def test_format_output_accepts_float32_array(
     assert out["predicted_activity"] == "running"
     assert type(out["confidence"]) is float
     assert out["confidence"] == 0.75
+
+
+@pytest.mark.parametrize(
+    "masked_probs",
+    [
+        np.ma.array([10.0, 1.0], mask=[True, False]),
+        np.ma.array([[10.0, 1.0]], mask=[[True, False]]),
+        np.ma.array([0.1, 0.9], mask=[True, True]),
+    ],
+)
+def test_format_output_rejects_masked_arrays(
+    classifier_module: Any, masked_probs: np.ndarray
+) -> None:
+    clf = classifier_module.ActivityClassifier(class_file="missing.txt")
+    with pytest.raises(ValueError, match="masked"):
+        clf.format_output(masked_probs)
+
+
+def test_format_output_accepts_unmasked_masked_array(
+    classifier_module: Any, tmp_path: Path
+) -> None:
+    class_file = tmp_path / "classes.txt"
+    class_file.write_text("walking\nrunning\n", encoding="utf-8")
+    clf = classifier_module.ActivityClassifier(class_file=str(class_file))
+    unmasked = np.ma.array([0.2, 0.8], mask=[False, False])
+    out = clf.format_output(unmasked)
+    assert out["raw_top_activity"] == "running"
+    assert out["confidence"] == 0.8

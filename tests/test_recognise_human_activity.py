@@ -196,6 +196,22 @@ def test_parameters_default_classes_resolves_from_other_cwd(
     assert param.CLASSES[0] == "abseiling"
 
 
+def test_parameters_default_classes_skips_directory_shadow(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    _install_mock_cv2(monkeypatch)
+    sys.modules.pop("recognise_human_activity", None)
+    module = importlib.import_module("recognise_human_activity")
+
+    (tmp_path / "model" / "action_recognition_kinetics.txt").mkdir(parents=True)
+    (tmp_path / "action_recognition_kinetics.txt").mkdir()
+    monkeypatch.chdir(tmp_path)
+
+    param = module.Parameters()
+    assert len(param.CLASSES) == 400
+    assert param.CLASSES[0] == "abseiling"
+
+
 @pytest.mark.parametrize(
     "attr,bad_value",
     [
@@ -261,6 +277,8 @@ def test_main_exits_cleanly_when_stream_fails_to_open(
         np.array([[np.timedelta64(1, "s"), np.timedelta64(5, "s")]]),
         np.array([[np.timedelta64("NaT", "s"), np.timedelta64(5, "s")]]),
         np.array([[np.datetime64("2026-01-01"), np.datetime64("2026-01-02")]]),
+        np.ma.array([[10.0, 1.0]], mask=[[True, False]]),
+        np.ma.array([0.1, 0.9], mask=[True, True]),
     ],
 )
 def test_main_rejects_invalid_model_outputs_and_cleans_up(
@@ -446,3 +464,100 @@ def test_main_breaks_on_q_key_and_handles_none_frame(
         fake_cap.read.side_effect = [(True, empty_frame)]
         module.main(param)
     assert fake_cap.release.call_count == 4
+
+
+def test_main_accepts_unmasked_masked_array_output(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    mock_cv2 = _install_mock_cv2(monkeypatch)
+    sys.modules.pop("recognise_human_activity", None)
+    module = importlib.import_module("recognise_human_activity")
+
+    classes_file = tmp_path / "classes.txt"
+    classes_file.write_text("walking\nrunning\n", encoding="utf-8")
+    param = module.Parameters(classes_path=str(classes_file), video_path="clip.mp4")
+    param.SAMPLE_DURATION = 1
+
+    fake_cap = MagicMock()
+    fake_cap.read.side_effect = [
+        (True, np.zeros((10, 10, 3), dtype=np.uint8)),
+        (False, None),
+    ]
+    mock_cv2.VideoCapture.return_value = fake_cap
+
+    fake_net = MagicMock()
+    fake_net.forward.return_value = np.ma.array([[0.2, 0.8]], mask=[[False, False]])
+    mock_cv2.dnn.readNet.return_value = fake_net
+
+    module.main(param)
+
+    mock_cv2.putText.assert_called_once()
+    assert mock_cv2.putText.call_args.args[1] == "running"
+
+
+@pytest.mark.parametrize(
+    "bad_frame",
+    [
+        np.zeros((10, 10, 3), dtype=bool),
+        np.zeros((10, 10, 3), dtype=np.complex64),
+        np.zeros((10, 10, 3), dtype=object),
+        np.full((10, 10, 3), "a"),
+        np.full((10, 10, 3), np.timedelta64(1, "s")),
+        np.full((10, 10, 3), np.datetime64("2026-01-01")),
+    ],
+)
+def test_main_rejects_non_numeric_capture_and_cleans_up(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, bad_frame: np.ndarray
+) -> None:
+    mock_cv2 = _install_mock_cv2(monkeypatch)
+    sys.modules.pop("recognise_human_activity", None)
+    module = importlib.import_module("recognise_human_activity")
+
+    classes_file = tmp_path / "classes.txt"
+    classes_file.write_text("walking\n", encoding="utf-8")
+    param = module.Parameters(classes_path=str(classes_file), video_path="clip.mp4")
+    param.SAMPLE_DURATION = 1
+
+    fake_cap = MagicMock()
+    fake_cap.read.return_value = (True, bad_frame)
+    mock_cv2.VideoCapture.return_value = fake_cap
+
+    with pytest.raises(ValueError, match="real numeric"):
+        module.main(param)
+
+    fake_cap.release.assert_called_once()
+    mock_cv2.destroyAllWindows.assert_called_once()
+
+
+def test_main_handles_masked_capture_array_and_cleans_up(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    mock_cv2 = _install_mock_cv2(monkeypatch)
+    sys.modules.pop("recognise_human_activity", None)
+    module = importlib.import_module("recognise_human_activity")
+
+    classes_file = tmp_path / "classes.txt"
+    classes_file.write_text("walking\nrunning\n", encoding="utf-8")
+    param = module.Parameters(classes_path=str(classes_file), video_path="clip.mp4")
+    param.SAMPLE_DURATION = 1
+
+    fake_cap = MagicMock()
+    masked_frame = np.ma.array(np.zeros((10, 10, 3), dtype=np.uint8), mask=True)
+    fake_cap.read.return_value = (True, masked_frame)
+    mock_cv2.VideoCapture.return_value = fake_cap
+
+    with pytest.raises(ValueError, match="masked"):
+        module.main(param)
+
+    fake_cap.release.assert_called_once()
+    mock_cv2.destroyAllWindows.assert_called_once()
+
+    unmasked_frame = np.ma.array(np.zeros((10, 10, 3), dtype=np.uint8), mask=False)
+    fake_cap.read.side_effect = [(True, unmasked_frame), (False, None)]
+    fake_net = MagicMock()
+    fake_net.forward.return_value = np.array([[0.2, 0.8]])
+    mock_cv2.dnn.readNet.return_value = fake_net
+
+    module.main(param)
+    mock_cv2.putText.assert_called_once()
+    assert mock_cv2.putText.call_args.args[1] == "running"

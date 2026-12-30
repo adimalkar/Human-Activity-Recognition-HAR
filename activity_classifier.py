@@ -86,6 +86,10 @@ class ActivityClassifier:
                 raise ValueError("Each frame must be a non-empty numpy.ndarray")
             if f.ndim != 3 or f.shape[2] != 3:
                 raise ValueError("Each frame must have shape (H, W, 3)")
+            if np.ma.is_masked(f):
+                raise ValueError("Each frame must not contain masked values")
+            if f.dtype.kind not in ("i", "u", "f"):
+                raise ValueError("Each frame must contain only real numeric values")
             resized.append(cv2.resize(f, (self.sample_size, self.sample_size)))
 
         # blobFromImages produces (N, C, H, W)
@@ -124,6 +128,8 @@ class ActivityClassifier:
         Extracts top predictions, normalizes logits via softmax when needed,
         and applies temporal smoothing.
         """
+        if np.ma.is_masked(raw_probs):
+            raise ValueError("raw_probs must not contain masked values")
         raw_arr = np.asarray(raw_probs)
         if raw_arr.size == 0:
             raise ValueError("raw_probs must not be empty")
