@@ -17,15 +17,15 @@ class Parameters:
     ):
         if classes_path is None:
             resolved_classes = "model/action_recognition_kinetics.txt"
-            if not os.path.exists(resolved_classes):
-                if os.path.exists("action_recognition_kinetics.txt"):
+            if not os.path.isfile(resolved_classes):
+                if os.path.isfile("action_recognition_kinetics.txt"):
                     resolved_classes = "action_recognition_kinetics.txt"
                 else:
                     module_classes = os.path.join(
                         os.path.dirname(os.path.abspath(__file__)),
                         "action_recognition_kinetics.txt",
                     )
-                    if os.path.exists(module_classes):
+                    if os.path.isfile(module_classes):
                         resolved_classes = module_classes
         else:
             resolved_classes = classes_path
@@ -93,6 +93,12 @@ def main(param: Optional[Parameters] = None) -> None:
                 break
             if capture.ndim != 3 or capture.shape[2] != 3:
                 raise ValueError("Captured frame must have shape (H, W, 3)")
+            if np.ma.is_masked(capture):
+                raise ValueError("Captured frame must not contain masked values")
+            if capture.dtype.kind not in ("i", "u", "f"):
+                raise ValueError(
+                    "Captured frame must contain only real numeric values"
+                )
 
             # resize frame and append it to our deque
             capture = cv2.resize(capture, dsize=(550, 400))
@@ -124,6 +130,8 @@ def main(param: Optional[Parameters] = None) -> None:
             # Forward pass through model to make prediction
             net.setInput(imageBlob)
             outputs = net.forward()
+            if np.ma.is_masked(outputs):
+                raise ValueError("Model forward pass returned masked output")
             raw_outputs = np.asarray(outputs)
             if raw_outputs.size == 0:
                 raise ValueError("Model forward pass returned empty output")
